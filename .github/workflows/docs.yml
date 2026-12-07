@@ -2,11 +2,13 @@
 #
 # check runs on every push to main and every pull request: it regenerates
 # the site from site.yaml and refuses a broken build (missing pages,
-# broken links). a11y scans every built page with axe-core against WCAG
+# broken links; an outside site that is only down or silent is a warning,
+# not a failure). a11y scans every built page with axe-core against WCAG
 # 2.2 AA, once in the light scheme and once in the dark one. deploy
 # publishes to GitHub Pages once the repository variable DOCS_DEPLOY is set
 # to "true" (Settings, Secrets and variables, Actions, Variables) and Pages
-# is enabled; until then nothing deploys.
+# is enabled; until then nothing deploys. deploy checks only the build's
+# own links, since check has just asked the outside sites.
 name: docs
 on:
   push:
@@ -75,7 +77,7 @@ jobs:
           SITE_URL: ${{ vars.SITE_URL }}
       - run: mkdocs build --strict -f docs-site/mkdocs.yml
       - run: python tools/style_feeds.py
-      - run: python tools/check_links.py
+      - run: python tools/check_links.py --external skip
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
