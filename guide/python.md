@@ -1,8 +1,8 @@
 # Python
 
-## Python modules
+On Kitsune, load a shared Python environment for scientific computing or machine learning. If your project needs its own packages, create an environment with `venv` or Miniforge and activate it in your Slurm job.
 
-We checked these versions on a Kitsune login node on December 7, 2026.
+## Python modules
 
 | Module | Python version | Packages and requirements |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ We checked these versions on a Kitsune login node on December 7, 2026.
 | `miniforge/3` | 3.14.10 in the base environment | Conda and Mamba. Each project environment can specify its own Python version. |
 | `python/3.14.9-nuxnjsk` or `python/3.15.2-h5yrybq` | 3.14.9 or 3.15.2 | Standalone Spack builds. Load `gcc/16.2.0-wx3zimo` first. |
 
-Run `module --version` to check which module system your shell is using. If it reports Tcl Environment Modules and `LMOD_DIR` is set, switch to Lmod with `source "$LMOD_DIR/../init/bash"`. Then list the Python modules or read the help for a specific module.
+List the Python modules or read the help for a specific module.
 
 ```bash
 module avail python miniforge
