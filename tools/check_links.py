@@ -8,16 +8,23 @@ an absolute address carrying the site's own URL maps back onto the
 build instead of the network, so a feed entry is checked against the
 pages it was just built with.
 
-    python tools/check_links.py [--site docs-site/site]
+    python tools/check_links.py [--site docs-site/site] [--external skip]
 
 Nothing here knows about Markdown: it reads the built HTML and the
 feeds, which is what a browser sees. Exits nonzero after listing every
-break, so CI refuses to ship one.
+break, so CI refuses to ship one. Only a definite answer counts as a
+break: a server that is slow, down, or silent today is listed as a
+warning, since nothing in this build can fix it and a later run will
+see it back.
 """
 from __future__ import annotations
 
 import argparse
+import collections
+import concurrent.futures
+import ipaddress
 import json
+import os
 import pathlib
 import re
 import socket
@@ -39,6 +46,9 @@ SKIPPED = ("mailto:", "tel:", "data:", "javascript:")
 # portal, linked from the ported RCI pages); from anywhere else they
 # never answer, so the check reports them instead of failing on them.
 PRIVATE = (".uhmc.sbuh.stonybrook.edu",)
+# How long to wait before asking the silent and failing servers once
+# more, after everything else is checked.
+RECHECK_PAUSE = 30
 
 
 class Collector(HTMLParser):
@@ -95,28 +105,39 @@ def resolves_locally(host):
 
 
 def resolves_publicly(host):
-    """Whether public DNS (Cloudflare, over HTTPS) knows the host. Some
+    """Whether public DNS (Cloudflare, over HTTPS) knows the host: True
+    or False, or None when the lookup itself gets no answer. Some
     networks filter DNS, so a name this machine cannot look up may still
-    be a working site everywhere else."""
-    query = urllib.parse.urlencode({"name": host, "type": "A"})
-    req = urllib.request.Request(f"https://cloudflare-dns.com/dns-query?{query}",
-                                 headers={"Accept": "application/dns-json", **UA})
+    be a working site everywhere else. An IP address needs no lookup."""
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            answer = json.load(resp)
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        return False
-    return answer.get("Status") == 0 and any(
-        rec.get("type") in (1, 28) for rec in answer.get("Answer", []))
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    found = False
+    for rtype in ("A", "AAAA"):
+        query = urllib.parse.urlencode({"name": host, "type": rtype})
+        req = urllib.request.Request(f"https://cloudflare-dns.com/dns-query?{query}",
+                                     headers={"Accept": "application/dns-json", **UA})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                answer = json.load(resp)
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return None
+        if answer.get("Status") not in (0, 3):
+            return None
+        found = found or any(rec.get("type") in (1, 28)
+                             for rec in answer.get("Answer", []))
+    return found
 
 
-def fetch(url, headers=UA, methods=("HEAD", "GET")):
+def fetch(url, headers=UA, methods=("HEAD", "GET"), timeout=20):
     """One address's status, HEAD first and GET when refused. None when
     the network never answers, which is a retry, not a verdict."""
     for method in methods:
         req = urllib.request.Request(url, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status
         except urllib.error.HTTPError as err:
             if method == "HEAD" and err.code in (403, 405, 501):
@@ -127,10 +148,57 @@ def fetch(url, headers=UA, methods=("HEAD", "GET")):
     return None
 
 
+def status_of(url, timeout=20):
+    """An address's status after retries: twice as a script, and once as
+    a browser when that gets no clear yes."""
+    status = None
+    for attempt in (1, 2):
+        status = fetch(url, timeout=timeout)
+        if status is not None and status < 500 and status != 429:
+            break
+        time.sleep(2 * attempt)
+    if status is None or (status >= 400 and status not in (401, 403)):
+        status = fetch(url, BROWSER, ("GET",), timeout) or status
+    return status
+
+
+def transient(status):
+    """No answer, or a server error: the site may be back in a minute."""
+    return status is None or status >= 500
+
+
+def check_external(urls):
+    """Every address's status. Hosts are checked side by side, each
+    host's own addresses one at a time so no server sees a burst; the
+    silent and failing ones are asked once more at the end."""
+    by_host = collections.defaultdict(list)
+    for url in urls:
+        by_host[urllib.parse.urlsplit(url).hostname or ""].append(url)
+    results = {}
+
+    def run(group):
+        for url in group:
+            results[url] = status_of(url)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(run, by_host.values()))
+    again = [url for url, status in results.items() if transient(status)]
+    if again:
+        time.sleep(RECHECK_PAUSE)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            for url, status in zip(again, pool.map(
+                    lambda u: status_of(u, timeout=40), again)):
+                results[url] = status
+    return results
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--site", default="docs-site/site",
                     help="the built tree to read (default: docs-site/site)")
+    ap.add_argument("--external", choices=("check", "skip"), default="check",
+                    help="whether to ask outside servers about their "
+                         "addresses (default: check)")
     args = ap.parse_args()
     site = (ROOT / args.site).resolve()
     if not site.is_dir():
@@ -195,48 +263,49 @@ def main():
             if url not in seen_external:
                 seen_external[url] = None
 
-    checked = 0
-    refused, signin, private, down, filtered = [], [], [], [], []
-    for url in sorted(seen_external):
+    refused, signin, private, down, filtered, silent = [], [], [], [], [], []
+    external = []
+    if args.external == "check":
+        for url in sorted(seen_external):
+            host = urllib.parse.urlsplit(url).hostname or ""
+            if host.endswith(PRIVATE):
+                private.append(url)
+            else:
+                external.append(url)
+    results = check_external(external)
+    for url in external:
+        status = results[url]
         host = urllib.parse.urlsplit(url).hostname or ""
-        if host.endswith(PRIVATE):
-            private.append(url)
-            continue
-        status = None
-        for attempt in (1, 2):
-            status = fetch(url)
-            if status is not None and status < 500 and status != 429:
-                break
-            time.sleep(2 * attempt)
-        if status is None or (status >= 400 and status not in (401, 403)):
-            status = fetch(url, BROWSER, ("GET",)) or status
-        checked += 1
-        # No answer because this machine's DNS cannot find the host, while
-        # public DNS can: the network here filters it (a router's DNS
-        # filter, say), and the link is not shown to be broken. A domain
-        # that is truly gone fails public DNS too, and still fails here.
-        host = urllib.parse.urlsplit(url).hostname or ""
-        if status is None and host and not resolves_locally(host) \
-                and resolves_publicly(host):
-            filtered.append(url)
-            continue
+        # No answer at all. A domain that public DNS has never heard of
+        # is gone, and that is a break. Otherwise the server was there
+        # and quiet: busy, briefly down, or slow to the CI runner. When
+        # only this machine's DNS cannot find it, the network here
+        # filters it (a router's DNS filter, say).
+        if status is None:
+            public = resolves_publicly(host) if host else False
+            if public is False:
+                broken.append((None, f"no such host: {url}"))
+            elif public and not resolves_locally(host):
+                filtered.append(url)
+            else:
+                silent.append(url)
         # Some sites (MathWorks, ACM, and the journal publishers among
         # them) turn away any scripted client, live or dead alike, with
         # 403, 405, or 429, and IEEE Xplore answers CI's servers with 418;
         # that is a refusal to say, not a no.
-        if status in (403, 405, 418, 429, 999):
+        elif status in (403, 405, 418, 429, 999):
             refused.append(url)
         # A portal behind a sign-in (the OnDemand sites) answers 401: the
         # server is there and the address is its own, which is all a link
         # can promise a reader who is not signed in yet.
         elif status == 401:
             signin.append(url)
-        # 503 is HTTP's "temporarily unavailable": a site down for
-        # maintenance, which a later run will see back. A site that is
-        # gone answers 404 or 410, or not at all, and those still fail.
-        elif status == 503:
-            down.append(url)
-        elif status is None or status >= 400:
+        # A 5xx is the server failing, not the address: down for
+        # maintenance or overloaded, and a later run will see it back. A
+        # page that is gone answers 404 or 410, and those still fail.
+        elif status >= 500:
+            down.append((status, url))
+        elif status >= 400:
             broken.append((None, f"external address answers {status}: {url}"))
 
     for page, why in broken:
@@ -256,10 +325,17 @@ def main():
         print(f"check_links: not machine-checkable (private network): {url}")
     for url in filtered:
         print(f"check_links: not machine-checkable (local DNS blocks this host): {url}")
-    for url in down:
-        print(f"check_links: temporarily unavailable (503, try again later): {url}")
+    # On GitHub Actions these also show as warnings on the run's summary,
+    # so a site that stays down gets noticed without failing the build.
+    warn = "::warning::" if os.environ.get("GITHUB_ACTIONS") else ""
+    for status, url in down:
+        print(f"{warn}check_links: temporarily unavailable ({status}, try again later): {url}")
+    for url in silent:
+        print(f"{warn}check_links: no answer (try again later): {url}")
+    if args.external == "skip":
+        print("check_links: external addresses not checked (--external skip)")
     print(f"check_links: {len(pages)} pages, {len(feeds)} feeds, "
-          f"{checked} external addresses checked, {len(broken)} broken")
+          f"{len(external)} external addresses checked, {len(broken)} broken")
     sys.exit(1 if broken else 0)
 
 
