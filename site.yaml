@@ -17,6 +17,8 @@ pages:
         source: guide/system-architecture.md
       - title: Accessing the System
         source: guide/accessing-the-system.md
+      - title: Good Conduct
+        source: guide/good-conduct.md
       - link: tutorials/visualization/start/ondemand-session.md
         menu: Start an OnDemand session
     - group: Jobs and SLURM
