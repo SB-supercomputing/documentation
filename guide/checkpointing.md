@@ -38,7 +38,7 @@ information you need to save in order for a later restarted calculation to
 yield identical results as if your calculation had run continuously from the
 start.  This information depends on what scientific computing algorithms you
 are running. For example, a PDE solver that advances the solution from a start
-time to and end time by a sequence of time steps may require you to save the
+time to an end time by a sequence of time steps may require you to save the
 current time, current time step, and current PDE solution state.  If your
 algorithm involves pseudo-random number generation, getting the identical
 answer from a restarted calculation as from the corresponding continuous
@@ -103,7 +103,7 @@ Note: `JLD2.jl` is a pure Julia package and does not depend on an external,
 compiled HDF5 implementation. So you do not need to load a system module for
 the C HDF5 library in order to use `JLD2.jl`.
 
-For more information, see the `JLD2` documentation at [https://juliaio.github.io/JLD2.jl/stable/](https://juliaio.github.io/JLD2.jl/stable/).
+For more information, see the `JLD2.jl` documentation at [https://juliaio.github.io/JLD2.jl/stable/](https://juliaio.github.io/JLD2.jl/stable/).
 
 ### C
 
