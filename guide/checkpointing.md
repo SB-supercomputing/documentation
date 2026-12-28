@@ -85,6 +85,94 @@ Simple Example
 
 For more information, see the `pickle` documentation at [https://docs.python.org/3/library/pickle.html](https://docs.python.org/3/library/pickle.html).
 
+### R
+
+#### Restarting a simulation with `saveRDS()` and `readRDS()`
+
+This script computes the mean of a million random numbers in 100 batches.
+Every 10 batches, `saveRDS()` writes a list containing the batch count,
+the running sum, and the random number generator state (`.Random.seed`).
+The script writes to a temporary file first so an interruption during the
+write leaves the previous checkpoint intact.
+
+Save the script as `simulation.R` in a new directory on persistent storage.
+
+```r
+checkpoint <- "simulation.rds"
+restarting <- file.exists(checkpoint)
+if (restarting) {
+    state <- readRDS(checkpoint)
+    .Random.seed <- state$seed
+    message("Loaded checkpoint at batch ", state$completed)
+} else {
+    set.seed(42)
+    state <- list(completed = 0, total = 0)
+}
+
+while (state$completed < 100) {
+    state$total <- state$total + sum(runif(10000))
+    state$completed <- state$completed + 1
+
+    if (state$completed %% 10 == 0) {
+        state$seed <- .Random.seed
+        saveRDS(state, "simulation.rds.tmp")
+        if (!file.rename("simulation.rds.tmp", checkpoint)) {
+            stop("Could not replace the checkpoint")
+        }
+        message("Saved checkpoint at batch ", state$completed)
+    }
+
+    # Remove this block when adapting the example to your own work.
+    if (!restarting && state$completed == 37) {
+        stop("Simulated interruption after batch 37")
+    }
+}
+print(state$total / 1000000)
+```
+
+Run the script from that directory. It deliberately stops with the error
+`Simulated interruption after batch 37`.
+
+```bash
+Rscript simulation.R
+```
+
+Check how many batches the script saved.
+
+```bash
+Rscript -e 'print(readRDS("simulation.rds")$completed)'
+```
+
+You should see `[1] 30`. The script stopped seven batches after the last
+checkpoint. To resume, run the same command you used to start the simulation.
+
+```bash
+Rscript simulation.R
+```
+
+The script prints `Loaded checkpoint at batch 30`. Restoring `.Random.seed`
+lets it repeat batches 31 through 37 with the same random numbers. It then
+finishes the remaining batches and prints the mean.
+
+If you run the script again, it reads the completed checkpoint and prints
+the mean immediately. Use a new directory to start a fresh simulation.
+
+#### Adapting the example to other R workloads
+
+Keep the code that reads and writes the checkpoint. Remove the simulated
+interruption and replace the calculation inside the loop with your own.
+Choose a point where you can finish one unit of work and save everything
+you need to start the next.
+
+For example, if you process a directory of files, save the names of the
+files you've finished and their results in `state`. On restart, skip those
+files. For a bootstrap analysis, save the estimates from each completed
+replicate and restore `.Random.seed` before drawing the next sample.
+
+If a single function call takes most of your job's runtime, check the
+package documentation for a way to save progress and resume. `saveRDS()`
+alone can't pause a function midway through a call.
+
 ### Julia
 
 #### Using `JLD2.jl` To Save And Load Julia Data
